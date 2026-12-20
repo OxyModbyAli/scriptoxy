@@ -704,7 +704,7 @@ swordAnimationState = {
     cache = {}, lists = {}, tracks = {}, grabTracks = {},
     api = nil, controller = nil, content = nil, last_play = 0, bypass = false,
 }
-parryController = { count = 0, first_signal = nil, last_ap_fire = 0 }
+parryController = { count = 0, first_signal = nil, last_ap_fire = 0, last_any_fire = 0, last_self_parry = 0 }
 
 pcall(function() swordAnimationState.api = require(ReplicatedStorage.Shared.SwordAPI) end)
 pcall(function() swordAnimationState.controller = require(ReplicatedStorage.Controllers.AnimationController) end)
@@ -1207,6 +1207,7 @@ parryController.fire = function(inputValue)
     if inputValue == true and parryController._fc and (nowC - parryController._fcAt) < 0.002 then
         pryRemote.fire(inputValue, parryController._fc[1], parryController._fc[2], parryController._fc[3])
         parryController.count = parryController.count + 1
+        parryController.last_any_fire = os.clock()
         return true
     end
     if config.random_target then
@@ -1249,6 +1250,7 @@ parryController.fire = function(inputValue)
     swordAnimationState.grab(inputValue)
     pryRemote.fire(inputValue, curveCFrame, targets, coordinates)
     parryController.count = parryController.count + 1
+    parryController.last_any_fire = os.clock()
     return true
 end
 
@@ -1763,6 +1765,10 @@ end)
 
 if remotes and remotes:FindFirstChild("ParrySuccess") then
     remotes.ParrySuccess.OnClientEvent:Connect(function()
+        parryController.last_self_parry = os.clock()
+        if detectState and detectState.queue then
+            clearTable(detectState.queue)
+        end
         if _G.oxy_ap_debug and parryState.lastFire then
             local lf = parryState.lastFire
             parryState.lastFire = nil
@@ -2231,7 +2237,12 @@ do
             and not c:GetAttribute("DEATH_SLASH_STANCE") and not c:GetAttribute("IsRagingDeflection")
             and not c:GetAttribute("IsRapture") and not abilityActive("Infinity") and not abilityActive("Forcefield")
     end
-    local preclickConn, preclickAllConn, preclickSelfConn
+    local function inPostParryLock(nowC)
+        if (nowC - (parryController.last_self_parry or 0)) < 0.32 then return true end
+        if (nowC - (parryController.last_any_fire or 0)) < 0.18 then return true end
+        return false
+    end
+    local preclickConn, preclickAllConn
     local function startQueue()
         if preclickConn then return end
         preclickConn = heartbeat:Connect(function()
@@ -2239,10 +2250,11 @@ do
             local c = char()
             if not c or c.Parent ~= alive then return end
             local nowC = os.clock()
+            if inPostParryLock(nowC) then return end
             for i = #DS.queue, 1, -1 do
                 local e = DS.queue[i]
                 if nowC >= e.at then
-                    if e.speed >= (config.preclick_velocity or 0) and canPreclick() and (nowC - (DS.lastPreclickAt or 0)) >= 0.16 then
+                    if e.speed >= (config.preclick_velocity or 0) and canPreclick() and (nowC - (DS.lastPreclickAt or 0)) >= 0.24 then
                         DS.lastPreclickAt = nowC
                         parryController.fire(true)
                     end
@@ -2279,13 +2291,15 @@ do
         local c = char()
         if not c or c.Parent ~= alive then return end
         if victim and matchesPlayer(victim, c) then return end
-        local matched = config.preclick_for_all or matchesPlayer(killer, c)
-        if not matched or not canPreclick() then return end
+        if matchesPlayer(killer, c) then return end
+        if not config.preclick_for_all and not killer then return end
+        if not canPreclick() then return end
         local nowC = os.clock()
-        if (nowC - (DS.lastPreclickAt or 0)) < 0.14 then return end
+        if inPostParryLock(nowC) then return end
+        if (nowC - (DS.lastPreclickAt or 0)) < 0.22 then return end
         local z = ball and ball:FindFirstChild("zoomies")
         local speed = z and z.VectorVelocity.Magnitude or (ball and ball.AssemblyLinearVelocity.Magnitude or 0)
-        if #DS.queue >= 4 then table.remove(DS.queue, 1) end
+        if #DS.queue >= 2 then table.remove(DS.queue, 1) end
         insertIntoTable(DS.queue, {
             at = nowC + clampValue(config.preclick_delay or 135, 0, 520) / 1000,
             speed = speed,
@@ -2294,7 +2308,6 @@ do
     end
     local function stopPreclick()
         if preclickAllConn then preclickAllConn:Disconnect(); preclickAllConn = nil end
-        if preclickSelfConn then preclickSelfConn:Disconnect(); preclickSelfConn = nil end
         if preclickConn then preclickConn:Disconnect(); preclickConn = nil end
         clearTable(DS.queue)
     end
@@ -2305,13 +2318,6 @@ do
             preclickAllConn = allRem.OnClientEvent:Connect(function(...)
                 local killer, victim = extractKillArgs(...)
                 enqueuePreclick(ballState.get(), killer, victim)
-            end)
-        end
-        local selfRem = remotes and remotes:FindFirstChild("ParrySuccess")
-        if selfRem then
-            preclickSelfConn = selfRem.OnClientEvent:Connect(function(...)
-                local killer, victim = extractKillArgs(...)
-                enqueuePreclick(ballState.get(), killer or char(), victim)
             end)
         end
     end

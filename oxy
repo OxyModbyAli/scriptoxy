@@ -704,7 +704,7 @@ swordAnimationState = {
     cache = {}, lists = {}, tracks = {}, grabTracks = {},
     api = nil, controller = nil, content = nil, last_play = 0, bypass = false,
 }
-parryController = { count = 0, first_signal = nil }
+parryController = { count = 0, first_signal = nil, last_ap_fire = 0 }
 
 pcall(function() swordAnimationState.api = require(ReplicatedStorage.Shared.SwordAPI) end)
 pcall(function() swordAnimationState.controller = require(ReplicatedStorage.Controllers.AnimationController) end)
@@ -1196,6 +1196,9 @@ parryController.fire = function(inputValue)
     if not cam then return false end
     if not pryRemote.ready and not pryRemote.load() then return false end
     local nowC = tick()
+    if inputValue ~= true and (nowC - (parryController.last_ap_fire or 0)) < 0.03 then
+        return false
+    end
     if nowC > (parryController._countReset or 0) then
         parryController.count = 0
         parryController._countReset = nowC + 0.5
@@ -1240,6 +1243,8 @@ parryController.fire = function(inputValue)
     if inputValue == true then
         parryController._fc = { curveCFrame, targets, coordinates }
         parryController._fcAt = nowC
+    else
+        parryController.last_ap_fire = nowC
     end
     swordAnimationState.grab(inputValue)
     pryRemote.fire(inputValue, curveCFrame, targets, coordinates)
@@ -1299,10 +1304,10 @@ do
         resetAngle = 0.90,
         maxPlayerSpeed = 90,
         debounceBase = 0.145,
-        debounceMin = 0.014,
-        clashDist = 32,
+        debounceMin = 0.032,
+        clashDist = 18,
         clashLead = 0.095,
-        clashDebounce = 0.012,
+        clashDebounce = 0.036,
     }
     ballState.ap = AP
     ballState.positionTimes = ballState.positionTimes or {}
@@ -1666,15 +1671,15 @@ parryState.check = function(dt)
             end
 
             if ball:GetAttribute("target") == name then
-                local isPointBlank = rawDist <= AP.minFire or (speedNow > 1 and rawDist / speedNow <= 0.055 + pingSec * 0.45)
+                local lastParriedAt = parryState.parriedBalls[ball]
+                local isPointBlank = rawDist <= AP.minFire or (speedNow > 1 and rawDist / speedNow <= 0.045 + pingSec * 0.35)
 
-                if (parryState.debounce or now < parryState.until_at) and not isPointBlank then
+                local minReParry = isPointBlank and maxValue(0.11, 0.09 + pingSec * 0.45) or maxValue(0.16, 0.12 + pingSec * 0.55)
+                if lastParriedAt and (clock - lastParriedAt) < minReParry then
                     continue
                 end
 
-                local lastParriedAt = parryState.parriedBalls[ball]
-                local reParryWindow = isPointBlank and (0.045 + pingSec * 0.25) or (0.10 + pingSec * 0.45)
-                if lastParriedAt and (clock - lastParriedAt) < reParryWindow then
+                if (parryState.debounce or now < parryState.until_at) and not (isPointBlank and (now - (parryState.until_at - 0.06)) > 0) then
                     continue
                 end
 
@@ -1689,8 +1694,8 @@ parryState.check = function(dt)
                         if info.speed < 8 and not isPointBlank then continue end
 
                         local enemyDist = nearestEnemyDist(rootPart, ball)
-                        local clashRange = AP.clashDist + pingStuds * 0.65 + minValue(info.speed / 12, 18)
-                        local inClash = enemyDist <= clashRange and info.dist <= clashRange + 5
+                        local clashRange = AP.clashDist + pingStuds * 0.35
+                        local inClash = enemyDist <= clashRange and info.dist <= clashRange + 4
                         local multiBallBonus = #allBalls >= 2 and 0.018 or 0
 
                         local why
@@ -1707,7 +1712,7 @@ parryState.check = function(dt)
 
                         if isPointBlank then
                             why = "pointblank"
-                        elseif inClash and info.dist <= maxValue(17, info.speed * (pingSec + 0.055)) then
+                        elseif inClash and info.dist <= maxValue(14, info.speed * (pingSec + 0.045)) then
                             why = "clash"
                         elseif info.dist <= panicDist then
                             why = "panic"
@@ -1716,16 +1721,13 @@ parryState.check = function(dt)
                         end
 
                         if why then
-                            local burst = (why == "pointblank" or why == "clash") and 2 or 1
-                            for _ = 1, burst do
-                                parryController.fire(why == "clash" or why == "pointblank")
-                            end
+                            parryController.fire(false)
                             parryState.parriedBalls[ball] = clock
                             parryState.debounce = true
                             local cd = why == "pointblank"
-                                and clampValue(0.035 + pingSec * 0.2, 0.025, 0.075)
+                                and clampValue(0.11 + pingSec * 0.3, 0.09, 0.18)
                                 or (why == "clash"
-                                    and clampValue(0.024 + pingSec * 0.2, 0.015, 0.07)
+                                    and clampValue(0.12 + pingSec * 0.3, 0.10, 0.19)
                                     or clampValue(AP.debounceBase - info.speed / 2200 - pingSec * 0.22, AP.debounceMin, 0.20))
                             parryState.until_at = now + cd
                             parryState.lastFire = { t = clock, tPred = info.tPred, lead = leadBall }
@@ -1871,7 +1873,7 @@ hotkeys:AddToggle("hotkey notify", config.curve_notify or false, function(v) spa
 triggerbotState.fire = function(ball)
     if triggerbotState.busy then return end
     triggerbotState.busy = true
-    parryController.fire()
+    parryController.fire(true)
     ball:GetAttributeChangedSignal("target"):Once(function() triggerbotState.busy = false end)
     local started = tick()
     spawnTask(function()
@@ -2167,7 +2169,7 @@ if touchEnabled then
 end
 
 do
-    local DS = { queue = {}, phantom = nil, phantomTarget = nil, phantomAbility = nil }
+    local DS = { queue = {}, phantom = nil, phantomTarget = nil, phantomAbility = nil, lastPreclickAt = 0 }
     detectState = DS
     local function char() return localPlayer.Character end
     local function root() local c = char(); return c and c.PrimaryPart end
@@ -2240,8 +2242,9 @@ do
             for i = #DS.queue, 1, -1 do
                 local e = DS.queue[i]
                 if nowC >= e.at then
-                    if e.speed >= (config.preclick_velocity or 0) and canPreclick() then
-                        parryController.fire(false)
+                    if e.speed >= (config.preclick_velocity or 0) and canPreclick() and (nowC - (DS.lastPreclickAt or 0)) >= 0.16 then
+                        DS.lastPreclickAt = nowC
+                        parryController.fire(true)
                     end
                     table.remove(DS.queue, i)
                 end
@@ -2250,8 +2253,26 @@ do
     end
     local function matchesPlayer(ref, c)
         if not ref then return false end
-        if typeof(ref) == "Instance" then return ref == c or ref.Name == name end
+        if typeof(ref) == "Instance" then
+            if ref == c or ref == localPlayer then return true end
+            if ref:IsA("Model") and ref.Name == name then return true end
+            return false
+        end
         return tostring(ref) == name
+    end
+    local function extractKillArgs(...)
+        local killer, victim = nil, nil
+        for i = 1, select("#", ...) do
+            local v = select(i, ...)
+            if typeof(v) == "Instance" then
+                if v:IsA("Player") or (v:IsA("Model") and alive and v.Parent == alive) then
+                    if not killer then killer = v elseif not victim then victim = v end
+                end
+            elseif type(v) == "string" and v ~= "" and v ~= "parry" then
+                if not killer then killer = v elseif not victim then victim = v end
+            end
+        end
+        return killer, victim
     end
     local function enqueuePreclick(ball, killer, victim)
         if not config.preclick then return end
@@ -2260,11 +2281,13 @@ do
         if victim and matchesPlayer(victim, c) then return end
         local matched = config.preclick_for_all or matchesPlayer(killer, c)
         if not matched or not canPreclick() then return end
+        local nowC = os.clock()
+        if (nowC - (DS.lastPreclickAt or 0)) < 0.14 then return end
         local z = ball and ball:FindFirstChild("zoomies")
         local speed = z and z.VectorVelocity.Magnitude or (ball and ball.AssemblyLinearVelocity.Magnitude or 0)
-        if #DS.queue >= 8 then table.remove(DS.queue, 1) end
+        if #DS.queue >= 4 then table.remove(DS.queue, 1) end
         insertIntoTable(DS.queue, {
-            at = os.clock() + clampValue(config.preclick_delay or 135, 0, 520) / 1000,
+            at = nowC + clampValue(config.preclick_delay or 135, 0, 520) / 1000,
             speed = speed,
         })
         startQueue()
@@ -2279,14 +2302,16 @@ do
         stopPreclick()
         local allRem = remotes and remotes:FindFirstChild("ParrySuccessAll")
         if allRem then
-            preclickAllConn = allRem.OnClientEvent:Connect(function(_, _, _, killer, victim)
+            preclickAllConn = allRem.OnClientEvent:Connect(function(...)
+                local killer, victim = extractKillArgs(...)
                 enqueuePreclick(ballState.get(), killer, victim)
             end)
         end
         local selfRem = remotes and remotes:FindFirstChild("ParrySuccess")
         if selfRem then
-            preclickSelfConn = selfRem.OnClientEvent:Connect(function()
-                enqueuePreclick(ballState.get(), char(), nil)
+            preclickSelfConn = selfRem.OnClientEvent:Connect(function(...)
+                local killer, victim = extractKillArgs(...)
+                enqueuePreclick(ballState.get(), killer or char(), victim)
             end)
         end
     end
@@ -2363,7 +2388,7 @@ do
                     local b, r = ballState.get(), root()
                     if b and r and b:GetAttribute("target") == name and (ballState.position(b) - r.Position).Magnitude <= 10 then
                         DS.infinityParried = true
-                        parryController.fire()
+                        parryController.fire(true)
                     end
                 end
             end

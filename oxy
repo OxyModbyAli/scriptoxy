@@ -167,7 +167,6 @@ configStorage = {
         op_antilag = true,
         no_render = false,
         device_spoof_type = "PC",
-        preclick = false, preclick_for_all = false, preclick_delay = 135, preclick_velocity = 0,
         fury_detection = false, fury_auto_hit = false, fury_amount = 35, fury_cps = 36,
         singularity_detection = false, timehole_detection = false, infinity_detection = false,
         freeze_detection = false, parry_on_dribble = false, dribble_detection = false,
@@ -1199,6 +1198,9 @@ parryController.fire = function(inputValue)
     if inputValue ~= true and (nowC - (parryController.last_ap_fire or 0)) < 0.03 then
         return false
     end
+    if inputValue == true and (nowC - (parryController.last_burst_fire or 0)) < 0.016 then
+        return false
+    end
     if nowC > (parryController._countReset or 0) then
         parryController.count = 0
         parryController._countReset = nowC + 0.5
@@ -1207,6 +1209,7 @@ parryController.fire = function(inputValue)
     if inputValue == true and parryController._fc and (nowC - parryController._fcAt) < 0.002 then
         pryRemote.fire(inputValue, parryController._fc[1], parryController._fc[2], parryController._fc[3])
         parryController.count = parryController.count + 1
+        parryController.last_burst_fire = nowC
         parryController.last_any_fire = os.clock()
         return true
     end
@@ -1244,6 +1247,7 @@ parryController.fire = function(inputValue)
     if inputValue == true then
         parryController._fc = { curveCFrame, targets, coordinates }
         parryController._fcAt = nowC
+        parryController.last_burst_fire = nowC
     else
         parryController.last_ap_fire = nowC
     end
@@ -1766,9 +1770,6 @@ end)
 if remotes and remotes:FindFirstChild("ParrySuccess") then
     remotes.ParrySuccess.OnClientEvent:Connect(function()
         parryController.last_self_parry = os.clock()
-        if detectState and detectState.queue then
-            clearTable(detectState.queue)
-        end
         if _G.oxy_ap_debug and parryState.lastFire then
             local lf = parryState.lastFire
             parryState.lastFire = nil
@@ -1952,7 +1953,7 @@ spamController.note_success = function()
     local st = spamController.spamParries
     i = 1
     while i <= #st do
-        if now - st[i] > 0.90 then table.remove(st, i) else i = i + 1 end
+        if now - st[i] > 0.55 then table.remove(st, i) else i = i + 1 end
     end
     insertIntoTable(st, now)
     local b = ballState.get()
@@ -1963,11 +1964,14 @@ spamController.note_success = function()
 end
 
 spamController.auto_check = function()
+    if not config.auto_spam then spamController.reset_spam(); return end
     if detectBlocks and detectBlocks() then return end
     if cooldownCheck and cooldownCheck() then return end
     if triggerbotState.busy then return end
-    if not config.auto_spam then spamController.reset_spam(); return end
     local now = tick()
+    local nowC = os.clock()
+    if (nowC - (parryController.last_self_parry or 0)) < 0.22 then return end
+    if (now - (parryController.last_ap_fire or 0)) < 0.14 then return end
     local dt = math.min(now - (spamController.autoSpamTime > 0 and spamController.autoSpamTime or now), 0.06666666666666667)
     spamController.autoSpamTime = now
     local activeBalls = ballState.get_all()
@@ -1991,12 +1995,12 @@ spamController.auto_check = function()
     if speed < 0.001 then return end
     local ping = getPingMs()
     local pingSec = ping / 1000
-    local openError = math.min(0.42 + pingSec * 2.4, 1.05)
+    local openError = math.min(0.28 + pingSec * 1.4, 0.55)
     local bestPair = now - (spamController.autoSpamAt or 0) <= openError
     if targetName == name then
         spamController.spamTargetAt = now
     else
-        local grace = bestPair and openError or math.min(0.24 + pingSec * 1.5, 0.65)
+        local grace = bestPair and openError or math.min(0.18 + pingSec * 1.0, 0.42)
         if now - (spamController.spamTargetAt or 0) > grace then return end
     end
     local attackerName = targetName == name and nearest:GetAttribute("from") or targetName
@@ -2011,31 +2015,29 @@ spamController.auto_check = function()
         if cur and cur.PrimaryPart then enemyDist = localPlayer:DistanceFromCharacter(cur.PrimaryPart.Position) end
     end
     if enemyDist == math.huge then return end
-    local predDist = (root.Position - (ballPos + vel * (pingSec * 1.6 + 0.02))).Magnitude
+    local predDist = (root.Position - (ballPos + vel * (pingSec * 1.5 + 0.015))).Magnitude
     local effBallDist = math.min(ballDist, predDist)
-    local pingComp = math.min(speed * pingSec * 1.75, 42)
-    local step = clampValue(12 + ping / 9, 12, 42)
-    local multi = #activeBalls >= 2 and 6 or 0
-    local window = math.min(0.68 + pingSec * 2.8, 1.45)
-    local ballRadius = step + math.min(speed / 5, 58) + multi + pingComp
-    local enemyRadius = step + math.min(speed / 5.5, 24) + multi + pingComp * 0.65
+    local pingComp = math.min(speed * pingSec * 1.4, 34)
+    local step = clampValue(10 + ping / 12, 10, 34)
+    local multi = #activeBalls >= 2 and 5 or 0
+    local window = math.min(0.45 + pingSec * 1.6, 0.85)
+    local ballRadius = step + math.min(speed / 5.5, 48) + multi + pingComp
+    local enemyRadius = step + math.min(speed / 6, 22) + multi + pingComp * 0.6
     if enemyDist > enemyRadius or effBallDist > ballRadius then return end
-    if targetName == name and enemyDist > 26 + pingComp and effBallDist > 26 + pingComp then return end
+    if targetName == name and enemyDist > 24 + pingComp and effBallDist > 24 + pingComp then return end
     local st = spamController.spamParries
     local i = 1
     while i <= #st do
         if now - st[i] > window then table.remove(st, i) else i = i + 1 end
     end
-    local timeToHit = speed > 0 and (effBallDist / speed) or 9
-    local req = (targetName == name and timeToHit <= pingSec * 2.5 + 0.14) and 1 or 1
-    if not bestPair and #st < req then return end
+    if not bestPair and #st < 3 then return end
     spamController.autoSpamAt = now
-    spamController.autoSpamCarry = (spamController.autoSpamCarry or 0) + math.max(dt * (260 + ping * 1.4) - 0.5, 0)
-    local burst = math.min(math.floor(spamController.autoSpamCarry), 14)
-    spamController.autoSpamCarry = math.min(spamController.autoSpamCarry - burst, 14)
+    spamController.autoSpamCarry = (spamController.autoSpamCarry or 0) + math.max(dt * (180 + ping * 0.9) - 0.5, 0)
+    local burst = math.min(math.floor(spamController.autoSpamCarry), 5)
+    spamController.autoSpamCarry = math.min(spamController.autoSpamCarry - burst, 5)
     spamController.lastAutoFire = now
     spamController.last_auto = now
-    for _ = 1, burst + 2 do parryController.fire(true) end
+    for _ = 1, burst + 1 do parryController.fire(true) end
 end
 
 spamController.set_auto = function(autoSpam)
@@ -2072,7 +2074,7 @@ spamController.set_manual = function(manualOn)
     end
     if manualOn then
         runtimeConnections.manual_spam = preSimulation:Connect(function()
-            local mf = clampValue(math.ceil(4 + getPingMs() / 25), 4, 7)
+            local mf = clampValue(math.ceil(3 + getPingMs() / 35), 3, 5)
             for _ = 1, mf do parryController.fire(true) end
         end)
     end
@@ -2175,7 +2177,7 @@ if touchEnabled then
 end
 
 do
-    local DS = { queue = {}, phantom = nil, phantomTarget = nil, phantomAbility = nil, lastPreclickAt = 0 }
+    local DS = { phantom = nil, phantomTarget = nil, phantomAbility = nil }
     detectState = DS
     local function char() return localPlayer.Character end
     local function root() local c = char(); return c and c.PrimaryPart end
@@ -2230,105 +2232,6 @@ do
         end
         return false
     end
-
-    local function canPreclick()
-        local c = char()
-        return c and c.Parent == alive and c:GetAttribute("IsInvisible") ~= true
-            and not c:GetAttribute("DEATH_SLASH_STANCE") and not c:GetAttribute("IsRagingDeflection")
-            and not c:GetAttribute("IsRapture") and not abilityActive("Infinity") and not abilityActive("Forcefield")
-    end
-    local function inPostParryLock(nowC)
-        if (nowC - (parryController.last_self_parry or 0)) < 0.32 then return true end
-        if (nowC - (parryController.last_any_fire or 0)) < 0.18 then return true end
-        return false
-    end
-    local preclickConn, preclickAllConn
-    local function startQueue()
-        if preclickConn then return end
-        preclickConn = heartbeat:Connect(function()
-            if #DS.queue == 0 then preclickConn:Disconnect(); preclickConn = nil; return end
-            local c = char()
-            if not c or c.Parent ~= alive then return end
-            local nowC = os.clock()
-            if inPostParryLock(nowC) then return end
-            for i = #DS.queue, 1, -1 do
-                local e = DS.queue[i]
-                if nowC >= e.at then
-                    if e.speed >= (config.preclick_velocity or 0) and canPreclick() and (nowC - (DS.lastPreclickAt or 0)) >= 0.24 then
-                        DS.lastPreclickAt = nowC
-                        parryController.fire(true)
-                    end
-                    table.remove(DS.queue, i)
-                end
-            end
-        end)
-    end
-    local function matchesPlayer(ref, c)
-        if not ref then return false end
-        if typeof(ref) == "Instance" then
-            if ref == c or ref == localPlayer then return true end
-            if ref:IsA("Model") and ref.Name == name then return true end
-            return false
-        end
-        return tostring(ref) == name
-    end
-    local function extractKillArgs(...)
-        local killer, victim = nil, nil
-        for i = 1, select("#", ...) do
-            local v = select(i, ...)
-            if typeof(v) == "Instance" then
-                if v:IsA("Player") or (v:IsA("Model") and alive and v.Parent == alive) then
-                    if not killer then killer = v elseif not victim then victim = v end
-                end
-            elseif type(v) == "string" and v ~= "" and v ~= "parry" then
-                if not killer then killer = v elseif not victim then victim = v end
-            end
-        end
-        return killer, victim
-    end
-    local function enqueuePreclick(ball, killer, victim)
-        if not config.preclick then return end
-        local c = char()
-        if not c or c.Parent ~= alive then return end
-        if victim and matchesPlayer(victim, c) then return end
-        if matchesPlayer(killer, c) then return end
-        if not config.preclick_for_all and not killer then return end
-        if not canPreclick() then return end
-        local nowC = os.clock()
-        if inPostParryLock(nowC) then return end
-        if (nowC - (DS.lastPreclickAt or 0)) < 0.22 then return end
-        local z = ball and ball:FindFirstChild("zoomies")
-        local speed = z and z.VectorVelocity.Magnitude or (ball and ball.AssemblyLinearVelocity.Magnitude or 0)
-        if #DS.queue >= 2 then table.remove(DS.queue, 1) end
-        insertIntoTable(DS.queue, {
-            at = nowC + clampValue(config.preclick_delay or 135, 0, 520) / 1000,
-            speed = speed,
-        })
-        startQueue()
-    end
-    local function stopPreclick()
-        if preclickAllConn then preclickAllConn:Disconnect(); preclickAllConn = nil end
-        if preclickConn then preclickConn:Disconnect(); preclickConn = nil end
-        clearTable(DS.queue)
-    end
-    local function startPreclick()
-        stopPreclick()
-        local allRem = remotes and remotes:FindFirstChild("ParrySuccessAll")
-        if allRem then
-            preclickAllConn = allRem.OnClientEvent:Connect(function(...)
-                local killer, victim = extractKillArgs(...)
-                enqueuePreclick(ballState.get(), killer, victim)
-            end)
-        end
-    end
-    parrySection:AddToggle("preclick on kill", config.preclick or false, function(v)
-        config.preclick = v; configStorage.save()
-        if v then startPreclick() else stopPreclick() end
-    end)
-    parrySection:AddToggle("preclick for all", config.preclick_for_all or false, function(v) config.preclick_for_all = v; configStorage.save() end)
-    parrySection:AddSlider("preclick delay ms", 0, 520, config.preclick_delay or 135, function(v) config.preclick_delay = v; configStorage.save() end)
-    parrySection:AddSlider("preclick after velocity", 0, 1000, config.preclick_velocity or 0, function(v) config.preclick_velocity = v; configStorage.save() end)
-    if config.preclick then startPreclick() end
 
     local function furyActivate()
         local c = char()
@@ -2528,7 +2431,6 @@ do
         DS.infinityActive, DS.infinityParried, DS.timeHole = false, false, false
         DS.furyCatch, DS.furyActive, DS.deathSlash = false, false, false
         DS.phantom, DS.phantomTarget, DS.quasarUntil = nil, nil, nil
-        clearTable(DS.queue)
     end)
 
     do

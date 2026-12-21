@@ -1190,6 +1190,7 @@ localPlayer:GetAttributeChangedSignal("CurrentlyEquippedSword"):Connect(function
 end)
 swordAnimationState.preload()
 
+-- Единый анти-дабл на AP (0.115s), но без блокировки следующих отскоков в раунде
 parryController.fire = function(inputValue)
     local cam = currentCamera or Workspace.CurrentCamera
     if not cam then return false end
@@ -1197,16 +1198,16 @@ parryController.fire = function(inputValue)
     local nowC = tick()
     local nowClk = os.clock()
     if inputValue ~= true then
-        if (nowClk - (parryController.last_ap_clock or 0)) < 0.24 then
-            return false
-        end
-        if (nowC - (parryController.last_ap_fire or 0)) < 0.14 then
+        if (nowClk - (parryController.last_ap_clock or 0)) < 0.115 then
             return false
         end
         parryController.last_ap_clock = nowClk
-    end
-    if inputValue == true and (nowC - (parryController.last_burst_fire or 0)) < 0.016 then
-        return false
+        parryController.last_ap_fire = nowC
+    else
+        if (nowC - (parryController.last_burst_fire or 0)) < 0.016 then
+            return false
+        end
+        parryController.last_burst_fire = nowC
     end
     if nowC > (parryController._countReset or 0) then
         parryController.count = 0
@@ -1216,7 +1217,6 @@ parryController.fire = function(inputValue)
     if inputValue == true and parryController._fc and (nowC - parryController._fcAt) < 0.002 then
         pryRemote.fire(inputValue, parryController._fc[1], parryController._fc[2], parryController._fc[3])
         parryController.count = parryController.count + 1
-        parryController.last_burst_fire = nowC
         parryController.last_any_fire = nowClk
         return true
     end
@@ -1254,10 +1254,6 @@ parryController.fire = function(inputValue)
     if inputValue == true then
         parryController._fc = { curveCFrame, targets, coordinates }
         parryController._fcAt = nowC
-        parryController.last_burst_fire = nowC
-    else
-        parryController.last_ap_fire = nowC
-        parryController.last_ap_clock = nowClk
     end
     swordAnimationState.grab(inputValue)
     pryRemote.fire(inputValue, curveCFrame, targets, coordinates)
@@ -1571,6 +1567,9 @@ ballState.bind = function(ball)
             end
             if newTarget == name then
                 parryState.lastTargetAt = os.clock()
+                -- Yeni hedef bize döndüğünde topun eski parry kilidini sıfırla
+                parryState.parriedBalls[ball] = nil
+                parryState.debounce = false
             end
             if config.random_target then inventoryUnlockManager.pick_random() end
         end)
@@ -1651,9 +1650,7 @@ parryState.check = function(dt)
     if not rootPart then return end
 
     local clock = os.clock()
-    if clock < (parryState.lock_until or 0) then return end
-    if (clock - (parryController.last_ap_clock or 0)) < 0.24 then return end
-    if (clock - (parryState.last_fire_clock or 0)) < 0.24 then return end
+    if (clock - (parryState.last_fire_clock or 0)) < 0.115 then return end
 
     local allBalls = ballState.get_all()
     for i = 1, #allBalls do ballState.apTouch(allBalls[i], clock) end
@@ -1687,10 +1684,10 @@ parryState.check = function(dt)
                 local dReach = pingStuds + maxValue(speedNow / 2.4, 9.5)
                 if detectDribble(ball, rawDist, dReach) then
                     if parryController.fire(false) then
-                        local cd = maxValue(0.24, AP.debounceBase - pingSec * 0.20)
+                        local cd = clampValue(AP.debounceBase - pingSec * 0.18, 0.10, 0.16)
                         parryState.parriedBalls[ball] = clock
                         parryState.pending_ball = ball
-                        parryState.pending_until = clock + maxValue(0.34, cd + 0.12)
+                        parryState.pending_until = clock + 0.14
                         parryState.last_fire_clock = clock
                         parryState.lock_until = clock + cd
                         parryState.debounce = true
@@ -1701,9 +1698,6 @@ parryState.check = function(dt)
             end
 
             if ball:GetAttribute("target") == name then
-                if parryState.pending_ball == ball and clock < (parryState.pending_until or 0) then
-                    continue
-                end
                 if parryState.pending_ball == ball and clock >= (parryState.pending_until or 0) then
                     parryState.pending_ball = nil
                 end
@@ -1711,12 +1705,13 @@ parryState.check = function(dt)
                 local lastParriedAt = parryState.parriedBalls[ball]
                 local isPointBlank = rawDist <= AP.minFire or (speedNow > 1 and rawDist / speedNow <= 0.045 + pingSec * 0.35)
 
-                local minReParry = maxValue(0.26, 0.22 + pingSec * 0.55)
-                if lastParriedAt and (clock - lastParriedAt) < minReParry then
+                -- Kısa anti-double: round içindeki sonraki vuruşları kesmez
+                local minReParry = clampValue(0.115 + pingSec * 0.15, 0.11, 0.17)
+                if not isPointBlank and lastParriedAt and (clock - lastParriedAt) < minReParry then
                     continue
                 end
 
-                if parryState.debounce or clock < parryState.until_at then
+                if parryState.debounce and clock < (parryState.until_at or 0) and not isPointBlank then
                     continue
                 end
 
@@ -1759,10 +1754,10 @@ parryState.check = function(dt)
 
                         if why then
                             if parryController.fire(false) then
-                                local cd = clampValue(0.26 - info.speed / 4000 - pingSec * 0.15, 0.24, 0.30)
+                                local cd = clampValue(AP.debounceBase - info.speed / 5000 - pingSec * 0.15, 0.10, 0.16)
                                 parryState.parriedBalls[ball] = clock
                                 parryState.pending_ball = ball
-                                parryState.pending_until = clock + maxValue(0.36, cd + 0.12)
+                                parryState.pending_until = clock + 0.14
                                 parryState.last_fire_clock = clock
                                 parryState.lock_until = clock + cd
                                 parryState.debounce = true
@@ -1803,12 +1798,11 @@ if remotes and remotes:FindFirstChild("ParrySuccess") then
     remotes.ParrySuccess.OnClientEvent:Connect(function()
         local nowC = os.clock()
         parryController.last_self_parry = nowC
-        parryController.last_ap_clock = maxValue(parryController.last_ap_clock or 0, nowC)
         parryState.pending_ball = nil
         parryState.pending_until = 0
-        parryState.lock_until = maxValue(parryState.lock_until or 0, nowC + 0.26)
-        parryState.until_at = maxValue(parryState.until_at or 0, nowC + 0.26)
-        parryState.debounce = true
+        parryState.debounce = false
+        parryState.until_at = 0
+        parryState.lock_until = 0
         if _G.oxy_ap_debug and parryState.lastFire then
             local lf = parryState.lastFire
             parryState.lastFire = nil
@@ -1848,10 +1842,11 @@ if remotes and remotes:FindFirstChild("ParrySuccessAll") then
         if secondaryInput == root then
             local nowC = os.clock()
             parryState.parriedBalls[b] = nowC
-            parryController.last_ap_clock = maxValue(parryController.last_ap_clock or 0, nowC)
-            parryState.lock_until = maxValue(parryState.lock_until or 0, nowC + 0.24)
-            parryState.until_at = maxValue(parryState.until_at or 0, nowC + 0.24)
-            parryState.debounce = true
+            parryState.pending_ball = nil
+            parryState.pending_until = 0
+            parryState.debounce = false
+            parryState.until_at = 0
+            parryState.lock_until = 0
             if config.auto_spam and spamController and spamController.note_success then
                 pcall(spamController.note_success)
             end
@@ -2019,8 +2014,8 @@ spamController.auto_check = function()
     if triggerbotState.busy then return end
     local now = tick()
     local nowC = os.clock()
-    if (nowC - (parryController.last_self_parry or 0)) < 0.24 then return end
-    if (nowC - (parryController.last_ap_clock or 0)) < 0.24 then return end
+    if (nowC - (parryController.last_self_parry or 0)) < 0.14 then return end
+    if (nowC - (parryController.last_ap_clock or 0)) < 0.115 then return end
     local dt = math.min(now - (spamController.autoSpamTime > 0 and spamController.autoSpamTime or now), 0.06666666666666667)
     spamController.autoSpamTime = now
     local activeBalls = ballState.get_all()
